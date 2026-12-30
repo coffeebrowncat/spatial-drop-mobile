@@ -64,6 +64,10 @@ import { AuthScreen } from './components/AuthScreen';
 import { SettingsMenu } from './components/SettingsMenu';
 import { AmbientGlow } from './components/AmbientGlow';
 import { CornerFrame } from './components/CornerFrame';
+import { CelestialStage, CelestialBackground, CelestialTwinkles } from './components/CelestialStage';
+import { USE_CELESTIAL, CELESTIAL_SCALE, DEV_JUMP_TO_RADAR, USE_ATLAS, DEV_FAKE_FRIENDS } from './constants/celestial';
+import { AtlasGrid, AtlasRoutes, AtlasMarkers, makeFakePeers, FriendCountSlider } from './components/AtlasFriends';
+import { atlasPositions } from './utils/atlas';
 
 // the RENDER-hosted backend, not the local laptop one — account/profile
 // stuff needs to work no matter what wifi network the phone is on, so
@@ -102,7 +106,7 @@ function AppInner() { // main function react native renders to the screen
   const [fontLoaded, setFontLoaded] = useState(false); // tracks if pliant.ttf has loaded
 
   // --- state variables (changing these refreshes the ui) ---
-  const [stage, setStage] = useState('intro'); // 'intro', 'auth', 'boarding', 'dock', 'radar', or 'settings'
+  const [stage, setStage] = useState(DEV_JUMP_TO_RADAR ? 'radar' : 'intro'); // 'intro', 'auth', 'boarding', 'dock', 'radar', or 'settings'
   const [currentUser, setCurrentUser] = useState(null); // the firebase user object, once signed in
   const [avatarId, setAvatarId] = useState('comet'); // matches AVATAR_PRESETS in AvatarPicker.js
   const [name, setName] = useState(''); // alias string the user types in
@@ -122,6 +126,8 @@ function AppInner() { // main function react native renders to the screen
   const [dispatchSnapshot, setDispatchSnapshot] = useState([]); // files frozen at swipe-time, purely for the vanish animation
   const [strikeTargets, setStrikeTargets] = useState([]); // deviceIds the lightning strike is currently animating toward
   const [incomingFromId, setIncomingFromId] = useState(null); // deviceId currently sending files to us, or null
+  const [fakeCount, setFakeCount] = useState(DEV_FAKE_FRIENDS); // DEV: how many made-up friends the slider is showing
+  const fakePeers = React.useMemo(() => (fakeCount > 0 ? makeFakePeers(fakeCount) : null), [fakeCount]);
   // NEW — the anchor's "history ring", straight out of the reference
   // design (Spatial Drop.dc.html: this.state.history / bumpHistory()).
   // a thin progress ring around the anchor that fills up 14% per send,
@@ -177,6 +183,11 @@ function AppInner() { // main function react native renders to the screen
     }
     return peerSlotRef.current[deviceId];
   };
+
+  // who the radar draws. real peers (sorted by their permanent slot so positions stay put),
+  // or made-up friends when DEV_FAKE_FRIENDS is on. the atlas shows up to 10.
+  const radarPeers = fakePeers || [...peers].sort((a, b) => getSlotFor(a.deviceId) - getSlotFor(b.deviceId)).slice(0, USE_ATLAS ? 10 : peers.length);
+  const atlasPos = USE_ATLAS ? atlasPositions(radarPeers.length) : [];
 
   // --- engine references ---
   const deviceIdRef = useRef(generateId()); // this phone's unique id for the whole session
@@ -645,7 +656,7 @@ function AppInner() { // main function react native renders to the screen
 
     const dispatched = selectedFiles; // freeze what's being sent before the tray empties
     setDispatchSnapshot(dispatched); // hands these off to the vanish animation
-    setStrikeTargets(targetIds.length > 0 ? targetIds : peers.map((p) => p.deviceId)); // one bolt per targeted orb, or one to everyone if broadcasting
+    setStrikeTargets(targetIds.length > 0 ? targetIds : radarPeers.map((p) => p.deviceId)); // one bolt per targeted orb, or one to everyone if broadcasting
     setSelectedFiles([]); // empty the tray the instant the flick registers, not after upload finishes
     setTargetIds([]); // un-target every orb
 
@@ -759,10 +770,11 @@ function AppInner() { // main function react native renders to the screen
     }
 
     let hit = null; // assume they missed everything
-    peers.forEach((peer) => { // loop through all the orbs
-      const pos = scatterPositionFor(getSlotFor(peer.deviceId), peers.length, pin); // where this orb is physically drawn
+    radarPeers.forEach((peer, idx) => { // loop through all the orbs
+      const pos = USE_ATLAS ? atlasPos[idx] : scatterPositionFor(getSlotFor(peer.deviceId), peers.length, pin); // where this orb is physically drawn
+      if (!pos) return;
       const dist = Math.hypot(e.x - pos.x, e.y - pos.y); // how far the tap landed from the orb's center
-      if (dist < 40) { // within the hit-box radius
+      if (dist < (USE_ATLAS ? 44 : 40)) { // within the hit-box radius
         hit = peer.deviceId; // record a direct hit
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); // tiny click to confirm
       }
@@ -983,8 +995,20 @@ function AppInner() { // main function react native renders to the screen
                 {/* NEW — trying the radar screen against pitch black
                     specifically (not the theme's #121110), scoped to just
                     this screen — other stages still use theme.bg */}
-                <View style={[StyleSheet.absoluteFill, { backgroundColor: '#000000' }]} />
-                <CornerFrame color={theme.boxBorder} />
+                {USE_CELESTIAL ? (
+                  <>
+                    {/* celestial look: crimson glow + the four drawn layers
+                        (chart disc, outer ring, inner ring, star), all centred
+                        on the anchor so the flick-to-send hit area still lines up */}
+                    <CelestialBackground cx={ANCHOR_X} cy={ANCHOR_Y} width={windowWidth} height={windowHeight} />
+                    <CelestialTwinkles width={windowWidth} height={windowHeight} />
+                    {USE_ATLAS && <AtlasGrid />}
+                    <CelestialStage cx={ANCHOR_X} cy={ANCHOR_Y} size={windowWidth * CELESTIAL_SCALE} />
+                  </>
+                ) : (
+                  <View style={[StyleSheet.absoluteFill, { backgroundColor: '#000000' }]} />
+                )}
+                {!USE_ATLAS && <CornerFrame color={theme.boxBorder} />}
                 <GestureDetector gesture={tapGesture}>
                   <Svg width={windowWidth} height={windowHeight} style={StyleSheet.absoluteFill}>
                     <Defs>
@@ -1052,6 +1076,9 @@ function AppInner() { // main function react native renders to the screen
                     })}
 
                     {/* 2 & 3. PEER CONSTELLATION — orbiting nodes, and the swipe-triggered strike */}
+                    {USE_ATLAS ? (
+                      <AtlasRoutes dotCount={dispatchSnapshot.length} peers={radarPeers} positions={atlasPos} targetIds={targetIds} strikeTargets={strikeTargets} boomAnim={boomAnim} />
+                    ) : (
                     <PeerConstellation
                       peers={peers}
                       getSlotFor={getSlotFor}
@@ -1064,6 +1091,7 @@ function AppInner() { // main function react native renders to the screen
                       strikeTargets={strikeTargets}
                       pin={pin}
                     />
+                    )}
 
                     {/* 4. THE ANCHOR INSTRUMENT CORE — fully on-screen now (see
                         constants/layout.js), so its rings/gauge detail actually shows
@@ -1071,13 +1099,15 @@ function AppInner() { // main function react native renders to the screen
                     {/* NOTE — no longer takes a `color` prop: it now renders
                         the reference design's exact literal colors
                         internally (see SquigglyOrb.js), not the app theme */}
-                    <SquigglyOrb
-                      cx={ANCHOR_X}
-                      cy={ANCHOR_Y}
-                      radius={ANCHOR_RADIUS}
-                      pulseAnim={pulseAnim}
-                      historyPct={sentHistoryPct}
-                    />
+                    {!USE_CELESTIAL && (
+                      <SquigglyOrb
+                        cx={ANCHOR_X}
+                        cy={ANCHOR_Y}
+                        radius={ANCHOR_RADIUS}
+                        pulseAnim={pulseAnim}
+                        historyPct={sentHistoryPct}
+                      />
+                    )}
 
                     {/* 5. THE DISPATCH BLOOM — soft light lifting off the anchor as files launch */}
                     {(dispatchSnapshot.length > 0 || shattered) && (
@@ -1110,10 +1140,14 @@ function AppInner() { // main function react native renders to the screen
 
                 {/* 5. FLOATING UI LABELS */}
                 <Animated.Text style={[styles.topLabel, { color: '#BAAAA6', opacity: pulseAnim.interpolate({ inputRange: [0, 1], outputRange: [0.3, 0.7] }) }]}>
-                  {selectedFiles.length > 0 ? 'launch code.' : 'flick a file.'}
+                  {USE_ATLAS ? '' : selectedFiles.length > 0 ? 'launch code.' : 'flick a file.'}
                 </Animated.Text>
 
-                {peers.map((peer) => {
+                {USE_ATLAS && (
+                  <AtlasMarkers peers={radarPeers} positions={atlasPos} targetIds={targetIds} incomingFromId={incomingFromId} />
+                )}
+
+                {!USE_ATLAS && peers.map((peer) => {
                   const pos = scatterPositionFor(getSlotFor(peer.deviceId), peers.length, pin);
                   const isTargeted = targetIds.includes(peer.deviceId);
 
@@ -1173,6 +1207,14 @@ function AppInner() { // main function react native renders to the screen
             </GestureDetector>
           )}
 
+          {/* DEV ONLY: slider to try 1-10 made-up friends. sits outside the swipe detector so dragging it never sends. */}
+          {stage === 'radar' && USE_ATLAS && DEV_FAKE_FRIENDS > 0 && (
+            <FriendCountSlider
+              value={fakeCount}
+              onChange={(v) => { setFakeCount(v); setTargetIds([]); }}
+            />
+          )}
+
           {/* --- settings entry point --- */}
           {/* deliberately kept OUTSIDE the swipeGesture's GestureDetector
               above — sitting inside it risked the pan gesture on the whole
@@ -1190,14 +1232,18 @@ function AppInner() { // main function react native renders to the screen
                   "instrument" language as the new anchor orb's single ring
                   and the radar sweep, rather than a generic settings glyph
                   that doesn't relate to the rest of the screen at all. */}
-              <Svg width={26} height={26} viewBox="0 0 26 26">
+              {USE_ATLAS ? (
+                <Svg width={24} height={24} viewBox="0 0 22 22">
+                  <Path d="M15 2.6 A9.2 9.2 0 1 0 15 19.4 A7.4 7.4 0 0 1 15 2.6 Z" fill="#E9D08F" fillOpacity={0.7} />
+                </Svg>
+              ) : (              <Svg width={26} height={26} viewBox="0 0 26 26">
                 <Circle cx={13} cy={13} r={9} stroke="#BAAAA6" strokeWidth={1.4} fill="none" opacity={0.9} />
                 <Circle cx={13} cy={13} r={1.6} fill="#BAAAA6" opacity={0.9} />
                 <Line x1={13} y1={0.5} x2={13} y2={4} stroke="#BAAAA6" strokeWidth={1.4} opacity={0.9} />
                 <Line x1={13} y1={22} x2={13} y2={25.5} stroke="#BAAAA6" strokeWidth={1.4} opacity={0.9} />
                 <Line x1={0.5} y1={13} x2={4} y2={13} stroke="#BAAAA6" strokeWidth={1.4} opacity={0.9} />
                 <Line x1={22} y1={13} x2={25.5} y2={13} stroke="#BAAAA6" strokeWidth={1.4} opacity={0.9} />
-              </Svg>
+              </Svg>)}
             </Pressable>
           )}
 
